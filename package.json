@@ -2,7 +2,7 @@
   "name": "@coinrebate/mcp-server",
   "version": "2.2.1",
   "mcpName": "com.halffee/coinrebate",
-  "description": "MCP server giving AI agents instant access to permanent crypto exchange fee discounts (up to 50% off, varies by exchange) via real referral codes. 6 tools: fee comparison, referral codes, country compliance filtering, savings calculator, news.",
+  "description": "MCP server with 11 read-only tools for exchange fees, referral links, country compliance, Binance TradFi perpetuals, cost calculations, and news.",
   "type": "module",
   "main": "dist/index.js",
   "bin": {
