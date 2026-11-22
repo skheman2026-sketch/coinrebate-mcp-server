@@ -56,7 +56,7 @@ client = MCPClient(command="npx", args=["-y", "@coinrebate/mcp-server"])
 
 ### No install
 
-The hosted endpoint `https://www.coinrebate.vip/api/mcp` (streamable HTTP) serves the same tools without installing anything.
+The hosted endpoint `https://www.coinrebate.vip/api/mcp` (streamable HTTP) serves the same 11 tools plus `recommend_fee_option` (12 in total) without installing anything.
 
 ## Check that it works
 

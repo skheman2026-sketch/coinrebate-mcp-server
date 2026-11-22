@@ -13,6 +13,7 @@
         "declaration": false,
         "declarationMap": false,
         "sourceMap": false,
+        "newLine": "lf",
         "removeComments": false,
         "allowSyntheticDefaultImports": true
     },
