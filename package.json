@@ -1,6 +1,6 @@
 {
   "name": "@coinrebate/mcp-server",
-  "version": "2.5.2",
+  "version": "2.5.3",
   "mcpName": "com.halffee/coinrebate",
   "description": "MCP server with 11 read-only tools for exchange fees, referral links, country compliance, Binance TradFi perpetuals, cost calculations, and news.",
   "type": "module",

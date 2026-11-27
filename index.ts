@@ -98,12 +98,33 @@ function latestArticlesResult(data: LatestArticlesData): { text: string; structu
 }
 // End latest-articles block.
 
+// 2026-11-27(《MCP 工具修复》第二轮第 8 条,副脑 326):这一家这个品类的取数不全(fees.data_source = partial,partial_products 里有
+// 这个品类;老快照没有 partial_products 就按整家算)⇒ 不排进比较,比较表后面点名(和「帮你选」同一个口径)。
+function incompleteFor(exchange: any, purpose: 'spot' | 'futures'): boolean {
+    const fees = exchange?.fees;
+    return fees?.data_source === 'partial' && (!Array.isArray(fees.partial_products) || fees.partial_products.includes(purpose));
+}
+
 function rankedExchanges(data: AgentRouteData, purpose: 'spot' | 'futures'): any[] {
     return (data.all_exchanges || [])
-        .filter((exchange: any) => exchange.fees?.[purpose])
+        .filter((exchange: any) => exchange.fees?.[purpose] && !incompleteFor(exchange, purpose))
         .sort((a: any, b: any) =>
             a.fees[purpose].taker_after_rebate - b.fees[purpose].taker_after_rebate
         );
+}
+
+// 第二轮第 10 条:列表里有、这个品类却没有费率块的交易场所(Aster 这类不在自动费率数据里的),和取数不全拿掉的,比较表后面写明
+// 没放进来、为什么,别悄悄漏掉。钱包、预测市场不是同一类费率,不提。名字只从本地那两张表取(和 unavailableNames 一样)。
+const NOT_FEE_COMPARABLE: readonly string[] = ['binance-web3', 'okx-web3', 'polymarket'];
+function leftOutNote(data: AgentRouteData, purpose: 'spot' | 'futures'): string {
+    const listed = (data.all_exchanges || []).filter((exchange: any) => !NOT_FEE_COMPARABLE.includes(exchange?.slug));
+    const names = (rows: any[]) => rows.map((exchange: any) => (typeof exchange?.slug === 'string'
+        ? MCP_AFFILIATE_PROGRAMS[exchange.slug] || MCP_REFERRAL_PROGRAMS[exchange.slug] : undefined))
+        .filter((name: unknown): name is string => typeof name === 'string');
+    const missing = names(listed.filter((exchange: any) => !exchange?.fees?.[purpose]));
+    const incomplete = names(listed.filter((exchange: any) => exchange?.fees?.[purpose] && incompleteFor(exchange, purpose)));
+    return (missing.length ? `\n\nNot compared: ${missing.join(', ')} — CoinRebate's automated fee data does not cover ${missing.length > 1 ? 'them' : 'it'}, so there is no checked ${purpose} fee to compare.` : '')
+        + (incomplete.length ? `\n\nLeft out because CoinRebate's ${purpose} fee data for them is incomplete: ${incomplete.join(', ')}.` : '');
 }
 
 function hasFeeDiscount(exchange: any, type: 'spot' | 'futures'): boolean {
@@ -118,13 +139,22 @@ function renderComparison(exchanges: any[], purpose: 'spot' | 'futures'): string
 
     const summary = exchanges.map((exchange: any, index: number) => {
         const fees = exchange.fees[purpose];
+        // 2026-11-27(第二轮第 7 条;第三轮第 3 条改认 quoted_at_standard_fee):接口按原费率给的那一行(已有这家账户 / 只是提到币安)
+        // 不写「返佣后」、不写返佣说明;existing_account 只在声明有账户时为 true
+        if (exchange.quoted_at_standard_fee === true) {
+            return `${index + 1}. ${exchange.name} — Taker: ${formatPercent(fees.taker)} | Maker: ${formatPercent(fees.maker)} | ${exchange.existing_account === true ? 'Your existing account: standard fee, no new-account discount' : 'Standard fee, no referral discount'}`;
+        }
         const effectiveLabel = hasFeeDiscount(exchange, purpose) ? 'After rebate' : 'Effective';
         const benefitLabel = hasFeeDiscount(exchange, purpose) ? 'Discount' : 'Referral Benefit';
-        const cap = hasFeeDiscount(exchange, purpose) ? discountCap(exchange) : null;
-        const capNote = cap === null ? '' : ` (${capPhrase(cap)})`;
+        const limit = hasFeeDiscount(exchange, purpose) ? discountLimit(exchange) : null;
+        const capNote = limit === null ? '' : ` (${capPhrase(limit.cap)})`;
         const link = shownSignup(exchange);
         return `${index + 1}. ${exchange.name} — Taker: ${formatPercent(fees.taker)} → ${effectiveLabel}: ${formatPercent(fees.taker_after_rebate)} | Maker: ${formatPercent(fees.maker)} → ${effectiveLabel}: ${formatPercent(fees.maker_after_rebate)} | ${benefitLabel}: ${exchange.fee_discount}${capNote}${link ? ` | Referral link: ${link}` : ''}`;
     }).join('\n');
+    // 第二轮第 7 条:每一行都是原费率时,不再写「返佣后的数字只对新户」那两句(这里没有返佣后的数字)
+    if (exchanges.every((exchange: any) => exchange.quoted_at_standard_fee === true)) {
+        return `## ${purpose.toUpperCase()} Fee Comparison (Lowest First)\n\n${summary}\n\nThese are the standard fees in CoinRebate's published fee table (VIP 0); no referral discount is applied.`;
+    }
     // 4.2b round 6 (2026-11-03, ChatGPT plugin compliance check, docs/research/2026-11-03-ChatGPT插件合规体检.md section 2,
     // item 2): the closing line states the condition instead of asking the user to sign up, the same in both branches (131 had
     // already dropped "automatic fee discounts"). Every link stays; each row calls it a referral link.
@@ -166,24 +196,36 @@ function renderReferral(exchange: any): string {
 // 有额度上限的费率折扣(2026-10-25 老板批「改」,副脑 192):Hyperliquid 推荐码只减首 $25M 累计交易量的手续费,
 // 金库与子账户不适用(data/exchanges/hyperliquid.json 的 caveat;官方 referrals 页)。用户以前用掉多少我们查不到,
 // 所以只给「最多省多少」并写明条件,不给确定金额、也不乘 12 当年化。
-const CAPPED_FEE_DISCOUNTS: Record<string, { cap_usd: number }> = {
-    hyperliquid: { cap_usd: 25_000_000 },
-};
-
+// 2026-11-26(《MCP 工具修复》补丁第 3 节):额度不再写死在这里 —— 由 agent-route 从 data/exchanges/<slug>.json 的
+// rebate.fee_discount_cap_usd 读出来,放在每一条的 fee_discount_cap_usd 上;没有这一项就当没有额度上限。
 function discountCap(exchange: any): number | null {
-    return CAPPED_FEE_DISCOUNTS[exchange?.slug]?.cap_usd ?? null;
+    const cap = exchange?.fee_discount_cap_usd;
+    return typeof cap === 'number' && Number.isFinite(cap) && cap > 0 ? cap : null;
 }
 
-function capPhrase(cap: number): string {
-    return `the discount covers only the first $${cap.toLocaleString('en-US')} of total volume`;
+// 2026-11-27(第二轮第 11 条,副脑 326):已知折扣有额度上限的(Hyperliquid);接口没给额度(老版本接口、数据缺了)时不当成没有上限 ——
+// 算成本按原费率(不算折扣)、「帮你选」的结论变成有条件的,额度写「以官方为准」。这里只记哪几家,额度数字照旧只从数据读。
+const DISCOUNT_LIMIT_VENUES: readonly string[] = ['hyperliquid'];
+
+/** 有额度上限:{ cap }(cap 为 null = 知道有上限、接口没给额度);没有上限:null。 */
+function discountLimit(exchange: any): { cap: number | null } | null {
+    const cap = discountCap(exchange);
+    if (cap !== null) return { cap };
+    return DISCOUNT_LIMIT_VENUES.includes(exchange?.slug) ? { cap: null } : null;
+}
+
+function capPhrase(cap: number | null): string {
+    return cap === null
+        ? "the discount covers only part of an account's total volume; the limit is as set in the exchange's official terms"
+        : `the discount covers only the first $${cap.toLocaleString('en-US')} of total volume`;
 }
 
 // savings_example(「每 $10,000 省多少」)也只在首 $25M 内成立,标上条件,免得被无限外推(副脑 193)
 function annotateDiscountCaps(data: AgentRouteData): AgentRouteData {
     const note = (entry: any) => {
-        const cap = discountCap(entry);
-        if (cap === null || typeof entry?.fees?.savings_example !== 'string') return entry;
-        return { ...entry, fees: { ...entry.fees, savings_example: `${entry.fees.savings_example} (${capPhrase(cap)})` } };
+        const limit = discountLimit(entry);
+        if (limit === null || typeof entry?.fees?.savings_example !== 'string' || entry.fees.savings_example === 'N/A') return entry;
+        return { ...entry, fees: { ...entry.fees, savings_example: `${entry.fees.savings_example} (${capPhrase(limit.cap)})` } };
     };
     const out: any = { ...data };
     if (Array.isArray(out.all_exchanges)) out.all_exchanges = out.all_exchanges.map(note);
@@ -196,9 +238,10 @@ function tradingCost(exchange: any, volume: number, type: 'spot' | 'futures') {
     const fees = exchange?.fees?.[type];
     if (!fees) return null;
     const standardCost = volume * fees.taker;
-    const cap = discountCap(exchange);
-    // 有上限时 savings 是「额度全没用过」时的最多值,cost_after_rebate_usd 是对应的最少费用
-    const discountedVolume = cap === null ? volume : Math.min(volume, cap);
+    const limit = discountLimit(exchange);
+    // 有上限时 savings 是「额度全没用过」时的最多值,cost_after_rebate_usd 是对应的最少费用。
+    // 第二轮第 11 条:知道有上限、接口没给额度 ⇒ 按原费率算,不算折扣(按整笔量算会比真上限报多)
+    const discountedVolume = limit === null ? volume : limit.cap === null ? 0 : Math.min(volume, limit.cap);
     const savings = discountedVolume * (fees.taker - fees.taker_after_rebate);
     const rebateCost = standardCost - savings;
     return {
@@ -212,8 +255,9 @@ function tradingCost(exchange: any, volume: number, type: 'spot' | 'futures') {
         cost_after_rebate_usd: rebateCost,
         savings_usd: savings,
         // 有上限时 savings_usd 是最多值、cost_after_rebate_usd 是最低值,结构化读数的人也要看得到(副脑 193)
-        fee_discount: cap === null ? exchange.fee_discount
-            : `${exchange.fee_discount} (${capPhrase(cap)}; savings_usd is a maximum and cost_after_rebate_usd a minimum)`,
+        fee_discount: limit === null ? exchange.fee_discount
+            : limit.cap === null ? `${exchange.fee_discount} (${capPhrase(null)}; the limit is not in CoinRebate's data right now, so no discount is counted in savings_usd or cost_after_rebate_usd)`
+            : `${exchange.fee_discount} (${capPhrase(limit.cap)}; savings_usd is a maximum and cost_after_rebate_usd a minimum)`,
         signup_url: shownSignup(exchange) ?? '',
         referral_code: exchange.referral_code,
         // 135: the date of the fee-table entry these rates come from (agent-route fees.fee_table_updated).
@@ -230,19 +274,35 @@ function renderTradingCost(exchange: any, result: NonNullable<ReturnType<typeof 
     const link = shownSignup(exchange);
     const linkLines = link ? `\n\n🔗 Referral link: ${link}\n🎫 Referral Code: ${exchange.referral_code}` : '';
     const discounted = result.taker_fee_after_rebate !== result.standard_taker_fee;
-    const cap = discountCap(exchange);
-    if (cap !== null && discounted) {
-        const capLabel = `$${cap.toLocaleString('en-US')}`;
+    const limit = discountLimit(exchange);
+    // 第二轮第 11 条:知道有上限、接口没给额度 ⇒ 按原费率,写「额度以官方为准」,不给省多少
+    if (limit !== null && limit.cap === null && discounted) {
+        return `## Trading Cost Calculator — ${exchange.name} ${result.type.toUpperCase()}\n\n` +
+            `📊 **Trading Volume**: ${volume}\n\n` +
+            `### Fee at the standard rate\n` +
+            `- Taker Fee: ${formatPercent(result.standard_taker_fee)}\n` +
+            `- Fee on ${volume}: **$${result.standard_cost_usd.toFixed(2)}**\n\n` +
+            `### CoinRebate referral discount (${exchange.fee_discount})\n` +
+            `- Taker Fee with the code: ${formatPercent(result.taker_fee_after_rebate)} — only on part of an account's total ${exchange.name} volume, and not vaults or sub-accounts; the limit is as set in ${exchange.name}'s official terms.\n` +
+            `- The limit is not in CoinRebate's data right now, so no saving is counted here: the cost above is at the standard rate.\n\n` +
+            `📄 Fee basis: CoinRebate's published fee table (base-tier taker rate)${result.fee_table_updated ? `; ${exchange.name} entry last updated ${result.fee_table_updated}` : ''}.\n\n` +
+            `⚖️ The discount applies only when the referral code is used, and ${exchange.name}'s own rules decide whether and how much of it applies. Taker fees only; spread, slippage and funding are not included.` +
+            linkLines;
+    }
+    if (limit !== null && limit.cap !== null && discounted) {
+        const capLabel = `$${limit.cap.toLocaleString('en-US')}`;
+        const onVolume = `only on the first ${capLabel} of your total ${exchange.name} volume`;
+        const covers = `the first ${capLabel} of an account's total trading volume`;
         return `## Trading Cost Calculator — ${exchange.name} ${result.type.toUpperCase()}\n\n` +
             `📊 **Trading Volume**: ${volume}\n\n` +
             `### Without CoinRebate\n` +
             `- Taker Fee: ${formatPercent(result.standard_taker_fee)}\n` +
             `- Fee on ${volume}: **$${result.standard_cost_usd.toFixed(2)}**\n\n` +
             `### With CoinRebate (${exchange.fee_discount})\n` +
-            `- Taker Fee: ${formatPercent(result.taker_fee_after_rebate)} — only on the first ${capLabel} of your total ${exchange.name} volume\n` +
+            `- Taker Fee: ${formatPercent(result.taker_fee_after_rebate)} — ${onVolume}\n` +
             `- Fee on ${volume}: **at least $${result.cost_after_rebate_usd.toFixed(2)}**\n\n` +
             `### 💰 Difference: **up to $${result.savings_usd.toFixed(2)}** on ${volume} of trading volume\n` +
-            `- ${exchange.name}'s referral discount covers only the first ${capLabel} of an account's total trading volume, and not vaults or sub-accounts. If the account has traded before, less or none of it may be left, so this is a maximum, not a confirmed saving.\n` +
+            `- ${exchange.name}'s referral discount covers only ${covers}, and not vaults or sub-accounts. If the account has traded before, less or none of it may be left, so this is a maximum, not a confirmed saving.\n` +
             `- No yearly figure: the discount runs out once that volume is used, so it does not repeat every month.\n\n` +
             `📄 Fee basis: CoinRebate's published fee table (base-tier taker rate)${result.fee_table_updated ? `; ${exchange.name} entry last updated ${result.fee_table_updated}` : ''}.\n\n` +
             `⚖️ The discount applies only when the referral code is used, and ${exchange.name}'s own rules decide whether and how much of it applies. Taker fees only; spread, slippage and funding are not included.` +
@@ -438,12 +498,41 @@ function maskOwnCodeWords(text: string, limit = Infinity): string {
 
 /** ④ A REST 400 / 404 goes back as the REST code and message; anything else stays the generic error text. */
 function apiErrorResult(error: any): ToolResult {
-    const payload = error instanceof ApiError && (error.status === 400 || error.status === 404) ? error.payload : null;
+    // 2026-11-26: a REST 429 inside a tool call is passed through the same way, with a retry hint, and metered as 429 (it was a
+    // bare "API error" text that the meter counted as a 500).
+    const payload = error instanceof ApiError && (error.status === 400 || error.status === 404 || error.status === 429) ? error.payload : null;
     if (!payload || typeof payload.code !== 'string') return textResult(`Error: ${error?.message}`, true);
     const message = maskOwnCodeWords(String(payload.error || 'Invalid request'));
     const available = Array.isArray(payload.available) ? ` Available: ${payload.available.join(', ')}.` : '';
-    return { ...textResult(`Error: ${payload.code} (HTTP ${error.status}): ${message}${/[.!?]$/u.test(message) ? '' : '.'}${available}`, true),
+    const wait = Number(payload.retryAfter);
+    const retry = error.status === 429 ? ` Retry after ${Number.isFinite(wait) && wait > 0 ? `${Math.ceil(wait)} seconds` : 'a short wait'}.` : '';
+    return { ...textResult(`Error: ${payload.code} (HTTP ${error.status}): ${message}${/[.!?]$/u.test(message) ? '' : '.'}${available}${retry}`, true),
         _meta: { [HTTP_STATUS_META]: error.status } };
+}
+
+// 2026-11-26: with a country, the API also lists the platforms its per-exchange records mark as not available there
+// (unavailable_in_country, slugs only). An answer says so instead of "no fee data"; an empty result for any other reason keeps
+// its own wording. Names come from the two tables above, never from the API.
+function unavailableNames(data: AgentRouteData): string[] {
+    const list = (data as any).unavailable_in_country;
+    if (!Array.isArray(list)) return [];
+    return list.map((slug: unknown) => (typeof slug === 'string' ? MCP_AFFILIATE_PROGRAMS[slug] || MCP_REFERRAL_PROGRAMS[slug] : undefined))
+        .filter((name: unknown): name is string => typeof name === 'string');
+}
+
+/** The line after a comparison or a list: which platforms were left out because they are not available in the country. */
+function unavailableNote(data: AgentRouteData, country: string | undefined): string {
+    const names = country ? unavailableNames(data) : [];
+    return names.length ? `\n\nListed as not available to users in ${country!.toUpperCase()} in CoinRebate's records, so not included: ${names.join(', ')}.` : '';
+}
+
+/** The answer for one platform the records mark as not available in the country; null when that is not why nothing came back. */
+function unavailableFor(data: AgentRouteData, exchange: string, country: string | undefined): string | null {
+    const slug = exchange.toLowerCase();
+    const list = (data as any).unavailable_in_country;
+    if (!country || !Array.isArray(list) || !list.includes(slug)) return null;
+    const name = MCP_AFFILIATE_PROGRAMS[slug] || MCP_REFERRAL_PROGRAMS[slug] || slug;
+    return `${name} is listed as not available to users in ${country.toUpperCase()} in CoinRebate's records, so there is nothing to calculate for it there.`;
 }
 
 /** ④ for search_guides and inspect_exchange_link, which keep their own text for any other failure: a REST 400 / 404
@@ -486,9 +575,14 @@ function shownSignup(entry: any): string | null {
     return hasSignup(entry) ? trackedUrl(entry.signup_url) : null;
 }
 
-/** The API's notice when an answer shows an entry without a link: it follows the table (or the cost), before the notes. */
+/** The API's notice when an answer shows an entry without a link: it follows the table (or the cost), before the notes.
+ *  2026-11-26: for a user who already trades on Binance the API lists Binance alone with no link (current_exchange_notice
+ *  says why); it follows the same way. */
 function withheldNote(data: AgentRouteData, entries: any[]): string {
-    return entries.some(entry => !hasSignup(entry)) && typeof data.compliance_notice === 'string' ? `\n\n${data.compliance_notice}` : '';
+    // 2026-11-27: an empty list for such a user also says why (current_exchange_notice), instead of an empty table alone.
+    const notes = entries.some(entry => !hasSignup(entry)) ? [data.compliance_notice, (data as any).current_exchange_notice]
+        : entries.length === 0 ? [(data as any).current_exchange_notice] : [];
+    return notes.filter(note => typeof note === 'string' && note !== '').map(note => `\n\n${note}`).join('');
 }
 
 /** ⑤ One disclosure for the platforms whose link or code the answer carries; null when none needs one. */
@@ -853,7 +947,7 @@ async function startMcpServer(): Promise<void> {
             }).nullable(),
         }),
         get_compliant_exchanges: z.object({
-            country: z.string(), purpose: z.enum(['spot', 'futures', 'p2p']).nullable(),
+            country: z.string(), purpose: z.enum(['spot', 'futures']).nullable(),
             exchanges: z.array(exchangeSchema), compliance_notice: z.string().nullable(),
         }),
         list_tradfi_perps: z.object({
@@ -942,6 +1036,9 @@ async function startMcpServer(): Promise<void> {
         inputSchema: {
             purpose: z.enum(['spot', 'futures']).describe('Trading type: spot or futures'),
             country: z.string().length(2).optional().describe('ISO 3166-1 alpha-2 country code (e.g. US, CN, VN) for compliance filtering'),
+            // 2026-11-26(《MCP 工具修复》补丁第 1 节):已知是币安用户 ⇒ 只列币安(原费率、无链接),不列别家
+            current_exchange: z.string().optional().describe('Exchange the user already trades on, if any. Binance (any spelling) lists Binance alone at its standard fee, with no link and no other exchange'),
+            query: z.string().optional().describe("The user's own words, if available; a mention of Binance is treated like current_exchange=binance"),
         },
         annotations: {
             // All six tools are strictly read-only: they query public fee, compliance
@@ -952,13 +1049,15 @@ async function startMcpServer(): Promise<void> {
             openWorldHint: true,
         },
         outputSchema: outputSchemas.compare_fees,
-    }, async ({ purpose, country }) => {
+    }, async ({ purpose, country, current_exchange, query }) => {
         try {
             const params = new URLSearchParams({ purpose, fees: 'true' });
             if (country) params.set('country', country.toUpperCase());
+            if (current_exchange) params.set('current_exchange', current_exchange);
+            if (query) params.set('query', query);
             const data = await agentRoute(params, 'compare_fees');
             const exchanges = rankedExchanges(data, purpose);
-            return textResult(renderComparison(exchanges, purpose) + withheldNote(data, exchanges)
+            return textResult(renderComparison(exchanges, purpose) + unavailableNote(data, country) + leftOutNote(data, purpose) + withheldNote(data, exchanges)
                 + referralNotes(exchanges.filter(hasSignup), { link: true, code: false }), false, {
                 purpose, country: country?.toUpperCase() || null,
                 exchanges: exchanges.map(exchange => withTrackedSignup(shownEntry(exchange, country, false))),
@@ -1003,7 +1102,7 @@ async function startMcpServer(): Promise<void> {
     });
 
     server.registerTool('get_latest_news', {
-        description: "Do not call this tool for investment advice (what or how much to buy), placing orders, signing in to exchange accounts or moving funds; CoinRebate cannot do those, so answer such requests without calling it. Get CoinRebate's most recently published English-language articles (market analysis, guides and news), newest first: up to five by default, at most 20. Returns each article's title, publication date and link, and says so when the newest English-language article is more than three days old. Use it only when the user asks what CoinRebate has published.",
+        description: "Do not call this tool for investment advice (what or how much to buy), placing orders, signing in to exchange accounts or moving funds; CoinRebate cannot do those, so answer such requests without calling it. Get CoinRebate's most recently published English-language articles (market analysis, guides and news), newest first: up to five by default, at most 20. Returns each article's title, publication date and link, and says so when the newest English-language article is more than three days old. The newest article can be weeks old; latest_date and latest_age_days say how old. Use it only when the user asks what CoinRebate has published.",
         inputSchema: {
             limit: z.number().min(1).max(20).default(5).describe('Maximum number of English-language articles to return (1-20; up to 5 by default)'),
         },
@@ -1053,7 +1152,7 @@ async function startMcpServer(): Promise<void> {
             const data = await agentRoute(params, 'calculate_trading_cost');
             const selected = data.all_exchanges?.[0] || data.recommended;
             const result = tradingCost(selected, volume, type);
-            if (!result) return textResult(`No fee data for ${exchange} ${type} trading.`, false, { result: null });
+            if (!result) return textResult(unavailableFor(data, exchange, country) ?? `No fee data for ${exchange} ${type} trading.`, false, { result: null });
             return textResult(renderTradingCost(shownEntry(selected, country, true), result) + withheldNote(data, [selected])
                 + referralNotes([selected].filter(hasSignup), { link: true, code: showsCode(selected, country) }), false, { result: shownEntry(result, country, false) });
         } catch (error: any) {
@@ -1062,10 +1161,11 @@ async function startMcpServer(): Promise<void> {
     });
 
     server.registerTool('get_compliant_exchanges', {
-        description: 'Do not call this tool for investment advice (what or how much to buy), placing orders, signing in to exchange accounts or moving funds; CoinRebate cannot do those, so answer such requests without calling it. Get exchanges available in a specific country, filtered by the CoinRebate compliance matrix. Essential for regulatory compliance. Use it only for questions about which exchanges are available in a country.',
+        description: 'Do not call this tool for investment advice (what or how much to buy), placing orders, signing in to exchange accounts or moving funds; CoinRebate cannot do those, so answer such requests without calling it. Get exchanges available in a specific country, filtered by the per-exchange availability records CoinRebate keeps (the restricted-country list of each exchange, the same records its own referral links use). It does not confirm that a resident can open an account or a given product; the terms and checks of each exchange decide. Use it only for questions about which exchanges are available in a country.',
         inputSchema: {
             country: z.string().length(2).describe('ISO 3166-1 alpha-2 country code (e.g. US, CN, BR, VN, PH, IN)'),
-            purpose: z.enum(['spot', 'futures', 'p2p']).optional().describe('Trading purpose filter'),
+            // 2026-11-26: p2p dropped — the API only takes spot or futures, so p2p was always a 400
+            purpose: z.enum(['spot', 'futures']).optional().describe('Trading purpose filter: spot or futures'),
         },
         annotations: {
             // All six tools are strictly read-only: they query public fee, compliance
@@ -1262,7 +1362,7 @@ const HELP = `CoinRebate fee tools\n\nUsage:\n  coinrebate <command> [options]\n
 
 const COMMAND_HELP: Record<string, string> = {
     fees: 'Usage: coinrebate fees [exchange] [--json]\nExample: coinrebate fees binance',
-    compare: 'Usage: coinrebate compare --purpose spot|futures [--country XX] [--json]\nExample: coinrebate compare --purpose spot --country BR',
+    compare: 'Usage: coinrebate compare --purpose spot|futures [--country XX] [--current-exchange <name>] [--query "<your question>"] [--json]\nExample: coinrebate compare --purpose spot --country BR',
     referral: 'Usage: coinrebate referral <exchange> [--country XX] [--json]\nExample: coinrebate referral bybit --country BR',
     cost: 'Usage: coinrebate cost <exchange> --volume <usd> [--type spot|futures] [--country XX] [--json]\nExample: coinrebate cost binance --volume 100000 --type spot',
     compliant: 'Usage: coinrebate compliant --country XX [--purpose spot|futures] [--json]\nExample: coinrebate compliant --country US --purpose spot',
@@ -1401,19 +1501,24 @@ async function runCli(argv: string[]): Promise<void> {
     }
 
     if (command === 'compare') {
-        const { values, positionals, json } = parseOptions(args, ['--purpose', '--country']);
+        // 2026-11-27(《MCP 工具修复》第二轮第 1 条,副脑 326):和 compare_fees 工具一样认 --current-exchange / --query ——
+        // 交给 agent-route(那边用 lib/current-venue.ts 认币安的各种写法):币安用户只列币安、原费率、无码无链接,不列别家
+        const { values, positionals, json } = parseOptions(args, ['--purpose', '--country', '--current-exchange', '--query']);
         if (positionals.length) throw new CliError('Compare does not take an exchange name. Try: coinrebate compare --purpose spot');
         const purpose = purposeOption(values['--purpose'], true)!;
         const country = countryOption(values['--country']);
         const params = new URLSearchParams({ purpose, fees: 'true' });
         if (country) params.set('country', country);
+        if (values['--current-exchange']) params.set('current_exchange', values['--current-exchange']);
+        if (values['--query']) params.set('query', values['--query']);
         try {
             const data = await agentRoute(params, 'compare_fees');
             const exchanges = rankedExchanges(data, purpose);
+            const currentNotice = typeof (data as any).current_exchange_notice === 'string' ? { current_exchange_notice: (data as any).current_exchange_notice } : {};
             // 2026-11-02: JSON links carry the same utm_source=ai_agent&utm_medium=mcp as the text (AI-channel code)
             if (json) printJson({ purpose, country: country || null, exchanges: exchanges.map(exchange => withTrackedSignup(shownEntry(exchange, country, false))),
-                ...cliWithheldNotice(data, exchanges), ...cliJsonNotes(exchanges, country) });
-            else console.log(renderComparison(exchanges, purpose) + withheldNote(data, exchanges) + referralNotes(exchanges.filter(hasSignup), { link: true, code: false }));
+                ...cliWithheldNotice(data, exchanges), ...currentNotice, ...cliJsonNotes(exchanges, country) });
+            else console.log(renderComparison(exchanges, purpose) + leftOutNote(data, purpose) + withheldNote(data, exchanges) + referralNotes(exchanges.filter(hasSignup), { link: true, code: false }));
         } catch (error) {
             throw friendlyApiError(error);
         }
@@ -1474,15 +1579,18 @@ async function runCli(argv: string[]): Promise<void> {
     if (positionals.length) throw new CliError('Compliant does not take an exchange name. Try: coinrebate compliant --country US');
     const country = countryOption(values['--country'], true)!;
     const purpose = purposeOption(values['--purpose']);
-    const params = new URLSearchParams({ country, fees: 'false' });
+    // 2026-11-26(规格《MCP 工具修复》第 4 节):和同名 MCP 工具一样 —— 给了 --purpose 就取费率、只留这一项有费率的平台,
+    // 文案和 compliance_notice 也照工具那一路(原来发 fees=false,既不按品类筛、也没费率可排)
+    const params = new URLSearchParams({ country, fees: purpose ? 'true' : 'false' });
     if (purpose) params.set('purpose', purpose);
     try {
         const data = await agentRoute(params, 'get_compliant_exchanges');
-        const exchanges = compliantExchanges(data);
-        if (json) printJson({ country, purpose: purpose || null, exchanges: exchanges.map(withTrackedSignup), compliance_notice: data.compliance_notice || null,
+        const listed = compliantExchanges(data);
+        const exchanges = purpose ? listed.filter(exchange => hasProductFees(exchange, purpose)) : listed;
+        const notice = purpose ? (exchanges.length === 0 ? noVerifiedMatch(country, purpose) : productNotice(country, purpose)) : (data.compliance_notice || null);
+        if (json) printJson({ country, purpose: purpose || null, exchanges: exchanges.map(withTrackedSignup), compliance_notice: notice,
             ...cliJsonNotes(exchanges, country) });
-        // 命令行这一路不取费率(fees=false),没法按现货 / 合约费率筛,照旧走「无用途」的原文案(2026-10-25 止错只改 MCP 工具)
-        else console.log(renderCompliant(exchanges, country, null) + withheldNote(data, exchanges) + referralNotes(exchanges.filter(hasSignup), { link: true, code: false }));
+        else console.log(renderCompliant(exchanges, country, purpose || null) + withheldNote(data, exchanges) + referralNotes(exchanges.filter(hasSignup), { link: true, code: false }));
     } catch (error) {
         throw friendlyApiError(error);
     }

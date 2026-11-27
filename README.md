@@ -60,7 +60,7 @@ The hosted endpoint `https://www.coinrebate.vip/api/mcp` (streamable HTTP) serve
 
 ## Check that it works
 
-1. `npx -y @coinrebate/mcp-server --version` prints the installed version (`2.5.2`).
+1. `npx -y @coinrebate/mcp-server --version` prints the installed version (`2.5.3`).
 2. `npx -y @coinrebate/mcp-server fees binance` prints Binance's spot and futures fees before and after the discount. If it fails, check that the machine can reach `https://www.coinrebate.vip` (or the `COINREBATE_API_URL` you set).
 3. Restart your MCP client: it lists the 11 tools below. Ask "What are Binance's spot trading fees?" and it should call `get_exchange_fees`. To call the tools by hand instead, run `npx @modelcontextprotocol/inspector npx -y @coinrebate/mcp-server`.
 
@@ -98,7 +98,7 @@ coinrebate compliant --country US --purpose spot
 Run `coinrebate <command> --help` for command-specific usage. The existing
 `npx -y @coinrebate/mcp-server` command still starts the stdio MCP server.
 
-## 11 Available Tools (v2.5.2)
+## 11 Available Tools (v2.5.3)
 
 | Tool | What it does |
 |------|--------------|
@@ -117,9 +117,12 @@ Run `coinrebate <command> --help` for command-specific usage. The existing
 
 > **Also available on the hosted endpoint:** `recommend_fee_option` — instead of a table it returns
 > a single verdict ("the lowest effective fee for a user in <country> is X"), together with the
-> assumptions behind it and what is deliberately not modelled, and abstains when the upstream data
-> is unreliable or the top venues are genuinely tied. It is exposed only through the remote
-> MCP endpoint `https://www.coinrebate.vip/api/mcp`, which needs no install.
+> assumptions behind it and what is deliberately not modelled. Without a volume it assumes
+> $10,000 a month and says so; without a country it still gives the verdict but no referral code
+> or link; for a user who already trades on Binance it stays on Binance (how to pay less there);
+> it says plainly when no covered venue is available in the country, and abstains when the
+> upstream data is unreliable. It is exposed only through the remote MCP endpoint
+> `https://www.coinrebate.vip/api/mcp`, which needs no install.
 
 The hosted endpoint exposes all twelve tools. The npm package exposes the eleven tools in the table.
 
@@ -150,6 +153,8 @@ The tools read CoinRebate's public REST API at call time. Fee, rebate and compli
 - 🐛 **Issues**: https://github.com/skheman2026-sketch/coinrebate-mcp-server/issues
 
 ## Changelog
+
+**2.5.3** — `compare_fees` takes `current_exchange` and `query`: when the user already trades on Binance (any spelling, or a mention of it in the user's own words), only Binance is listed, at its standard fee, with no referral code or link and no other exchange. `calculate_trading_cost` and `compare_fees` say when an exchange is listed as not available in the user's country instead of "no fee data". A rate limit inside a tool call comes back as a proper error with a retry hint. `get_compliant_exchanges` no longer offers the `p2p` purpose (it always failed). Capped fee discounts (Hyperliquid) take their volume limit from CoinRebate's data instead of a number in the package. The CLI `compliant --purpose` filters by product like the MCP tool. The CLI `compare` takes `--current-exchange` and `--query` the same way. In `compare_fees`, an exchange the user already has (`current_exchange`) is quoted at its standard fee with no link or code; a product whose fee data is incomplete is left out of the ranking, and an exchange with no checked fee (Aster) is named as not compared. When the volume limit of a capped discount is missing from the data, the cost is shown at the standard fee and the limit is left to the exchange's official terms.
 
 **2.5.2** — Maintenance release: it only brings the package build in line with the current source and corrects how the package describes itself; tool names, descriptions and parameters are unchanged. Version 2.5.1 shipped an older build (its news tool still read the news page that stopped updating on 2026-08-06); 2.5.2 is built from the current source and reads the latest-articles endpoint. Answers that carry a signup link or referral code now include the affiliate disclosure, answers that state a referral discount add the VIP / futures-period caveat, a referral code is shown only when the user's country is given, and an unknown country or exchange comes back as the API's own error (for example `invalid_country`).
 

@@ -1,19 +1,27 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-09-29/server.schema.json",
   "name": "com.halffee/coinrebate",
+  "title": "CoinRebate",
   "description": "Compliance-filtered crypto exchange fee comparison and rebate-link routing for AI agents.",
+  "websiteUrl": "https://www.coinrebate.vip/for-agents",
+  "icons": [
+    {
+      "src": "https://www.coinrebate.vip/logos/coinrebate.png",
+      "mimeType": "image/png"
+    }
+  ],
   "status": "active",
   "repository": {
     "url": "https://github.com/skheman2026-sketch/coinrebate-mcp-server",
     "source": "github"
   },
-  "version": "2.5.2",
+  "version": "2.5.3",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@coinrebate/mcp-server",
-      "version": "2.5.2",
+      "version": "2.5.3",
       "transport": {
         "type": "stdio"
       }
