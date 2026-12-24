@@ -1,3 +1,5 @@
+[![CoinRebate MCP](https://glama.ai/mcp/servers/skheman2026-sketch/coinrebate-mcp-server/badge)](https://glama.ai/mcp/connectors/com.halffee/coinrebate)
+
 # @coinrebate/mcp-server
 
 > **Read-only MCP server and CLI for crypto exchange trading fees, referral discounts and country availability.**
