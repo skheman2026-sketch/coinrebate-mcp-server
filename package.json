@@ -1,6 +1,6 @@
 {
   "name": "@coinrebate/mcp-server",
-  "version": "2.5.3",
+  "version": "2.5.4",
   "mcpName": "com.halffee/coinrebate",
   "description": "MCP server with 11 read-only tools for exchange fees, referral links, country compliance, Binance TradFi perpetuals, cost calculations, and news.",
   "type": "module",
@@ -52,11 +52,12 @@
     "url": "https://github.com/skheman2026-sketch/coinrebate-mcp-server/issues"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=20"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.29.0",
-    "zod": "3.25.76"
+    "@hono/node-server": "2.1.13",
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",

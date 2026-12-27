@@ -24,7 +24,7 @@ What it is not:
 
 ## Requirements
 
-- **Node.js 18 or later**, with npm / npx.
+- **Node.js 20 or later**, with npm / npx.
 - **Outbound HTTPS access to `https://www.coinrebate.vip`.** Every tool reads CoinRebate's public REST API (OpenAPI v4.1) at call time; nothing is bundled offline. No API key is needed.
 - An MCP client (Claude Desktop, Cursor, Cline, …) for the MCP server, or a terminal for the CLI.
 
@@ -62,7 +62,7 @@ The hosted endpoint `https://www.coinrebate.vip/api/mcp` (streamable HTTP) serve
 
 ## Check that it works
 
-1. `npx -y @coinrebate/mcp-server --version` prints the installed version (`2.5.3`).
+1. `npx -y @coinrebate/mcp-server --version` prints the installed version (`2.5.4`).
 2. `npx -y @coinrebate/mcp-server fees binance` prints Binance's spot and futures fees before and after the discount. If it fails, check that the machine can reach `https://www.coinrebate.vip` (or the `COINREBATE_API_URL` you set).
 3. Restart your MCP client: it lists the 11 tools below. Ask "What are Binance's spot trading fees?" and it should call `get_exchange_fees`. To call the tools by hand instead, run `npx @modelcontextprotocol/inspector npx -y @coinrebate/mcp-server`.
 
@@ -100,7 +100,14 @@ coinrebate compliant --country US --purpose spot
 Run `coinrebate <command> --help` for command-specific usage. The existing
 `npx -y @coinrebate/mcp-server` command still starts the stdio MCP server.
 
-## 11 Available Tools (v2.5.3)
+With `--json`, a successful command prints one JSON object on stdout and exits with 0. When `cost`
+has nothing to calculate, stdout is still one JSON object — `result` is `null` and `reason` is
+`not_available_in_country` or `no_fee_data` — stderr carries the same explanation in words, and the
+exit code is 2, so read stdout on its own. Any other failure prints no JSON, only an explanation on
+stderr: exit code 2 for a misspelled exchange or option, or a connection from a country or region
+CoinRebate does not serve (HTTP 451); exit code 1 for a network error or a rate limit.
+
+## 11 Available Tools (v2.5.4)
 
 | Tool | What it does |
 |------|--------------|
@@ -110,7 +117,7 @@ Run `coinrebate <command> --help` for command-specific usage. The existing
 | `get_latest_news` | CoinRebate's latest English-language articles, each with its publication date (use as content source for your agent) |
 | `calculate_trading_cost` | Estimate the taker-fee cost of a trading volume with and without the referral discount (yearly figure assumes the volume is monthly) |
 | `get_compliant_exchanges` | Country-filtered exchange list, using the country records CoinRebate keeps for each platform |
-| `list_tradfi_perps` | List Binance US, HK, KR, and CN stock plus commodity perpetuals from official exchangeInfo data |
+| `list_tradfi_perps` | List Binance US, HK, and CN stock plus commodity perpetuals from official exchangeInfo data |
 | `get_perp_stats` | Read daily, weekly, 30-day, and historical weekly-rank statistics from official Binance klines |
 | `check_referral_link` | Checks whether a URL carries CoinRebate's own current referral code (allowlisted exchange hosts only). This is a self-check for CoinRebate links: a link carrying someone else's code is reported as stale_code even though it may be perfectly valid. For a neutral inspection of any exchange link, use inspect_exchange_link. |
 | `search_guides` | Searches CoinRebate's published guides by keyword (any language) and returns matching articles with title, one-line description and URL. Read-only; results are informational articles, not referral links. |
@@ -135,9 +142,31 @@ data-basis, and safety instructions for compatible agent runtimes.
 
 ## Privacy, logs and regions
 
-**What leaves your machine.** Each tool call goes to CoinRebate's REST API (`https://www.coinrebate.vip`, or `COINREBATE_API_URL` if you set it) with that call's parameters — exchange, country, product type, volume, the URL to check or the search phrase — and two headers naming the tool and the package version. The package sends no account, key, cookie or conversation content, and writes nothing to disk.
+**What leaves your machine.** This describes the npm package running on your computer: the MCP server and the `coinrebate` commands. (The hosted endpoint `https://www.coinrebate.vip/api/mcp` is a remote server: it receives the tool arguments your client submits to it, including `query`.)
 
-**What CoinRebate records.** For each call: the hour (UTC), the tool, whether it was answered, a response-time bracket, coarse parameters (country code, product type, exchange, and a volume bracket instead of the exact amount), the request country reported by our CDN, whether the caller looks like a browser or a bot, and a source identifier calculated from the IP address with a random value replaced every day, so calls cannot be linked across days. For guide searches, the phrase after removing emails, links, wallet addresses, handles and long numbers; for links on domains we do not recognise, only the domain. These per-call records are deleted after 30 days; daily totals are kept for 180 days. The IP address is used in memory for rate limiting and is not written to these records; the web server's standard access logs (about 15 days) do record it. Full policy: https://www.coinrebate.vip/en/legal
+When a tool or command needs data, it sends a request to CoinRebate's REST API (`https://www.coinrebate.vip`, or `COINREBATE_API_URL` if you set it) with two headers of its own, naming the tool and the package version, and with these parameters:
+
+- `get_exchange_fees`: always `fees=true`
+- `coinrebate fees`: always `fees=true`; if given `exchange`
+- `compare_fees`, `coinrebate compare`: always `purpose`, `fees=true`; if given `country`, `current_exchange`; and `query=binance` when your question mentions Binance (see below)
+- `get_exchange_referral`, `coinrebate referral`: always `exchange`; if given `country`
+- `calculate_trading_cost`, `coinrebate cost`: always `exchange`, `fees=true`; if given `country`. The volume and the product type are not sent: the cost is calculated on your machine
+- `get_compliant_exchanges`: always `country`; if given `purpose`
+- `coinrebate compliant`: always `country`, `fees` (`true` with a purpose, `false` without); if given `purpose`
+- `get_latest_news`: always `limit`
+- `list_tradfi_perps`: always `category`
+- `get_perp_stats`: always `symbol`
+- `check_referral_link`: always `url`
+- `inspect_exchange_link`: always `url`; if given `country`
+- `search_guides`: always `q` (your search phrase), `limit`; if given `lang`. A search for a "best" or "highest" exchange is answered on your machine and usually sends nothing
+
+Before sending, `exchange` is lowercased, `country` and `symbol` are uppercased, and the search phrase is trimmed and put into standard Unicode form (NFKC); `current_exchange`, the links and the `country` of `inspect_exchange_link` go out as you wrote them.
+
+`compare_fees` also accepts the user's own words (`query`, or `--query` on the command line). They stay on your machine: the package only checks them for a mention of Binance and, if there is one, sends the word `binance` instead of the text.
+
+The package does not attach chat history, account credentials, API keys or cookies to a request, and it writes nothing to disk. Everything else you put into a tool — exchange names, symbols, countries, search phrases and links, including whatever a link carries in its query string — is sent as listed above, so do not put personal information or secrets in those fields.
+
+**What CoinRebate records.** For each request: the hour (UTC), the tool, whether it was answered, a response-time bracket, the request country reported by our CDN, whether the caller looks like a browser or a bot, and a source identifier calculated from the IP address with a random value that is replaced every day. Where the request carries them, also the country code, the product type, the exchange and the guide language; this package never sends a volume, so neither an amount nor a bracket is recorded, and `calculate_trading_cost` sends no product type either. For guide searches, the first 80 characters of the phrase after removing email addresses, `http` / `www` links, `0x…` addresses, `@` handles and runs of six or more digits (other kinds of wallet address are not recognised, so leave them out); for links on domains we do not recognise, only the domain. These per-call records are deleted after 30 days; daily totals are kept for 180 days. The IP address is used in memory for rate limiting and is not written to these records; the web server's standard access logs (about 15 days) do record it, together with the address requested. Full policy: https://www.coinrebate.vip/en/legal
 
 **Regions.** Each platform restricts some countries, and CoinRebate keeps those records per platform. Pass the user's country (ISO 3166-1 alpha-2) and the tools leave out platforms restricted there. Without a country, answers give the signup link but not the referral code; with a country, a code is given only where it may be offered there. Signup links go through `https://www.coinrebate.vip/go/…`, which checks the region of whoever opens the link and returns HTTP 451 where the platform is restricted; the website and its signup links are also unavailable in mainland China, South Korea, Vietnam, the Philippines, Indonesia and Malaysia. Being on a country's list does not mean a particular person can open an account — each platform's own terms and checks decide.
 
@@ -155,6 +184,8 @@ The tools read CoinRebate's public REST API at call time. Fee, rebate and compli
 - 🐛 **Issues**: https://github.com/skheman2026-sketch/coinrebate-mcp-server/issues
 
 ## Changelog
+
+**2.5.4** — Needs Node.js 20 or later (was 18): among the updated dependencies, no combination is both free of known advisories and usable on Node 18. `compare_fees` (and `compare --query`) no longer sends the user's own words: they are checked on your machine for a mention of Binance, and only the word `binance` is sent. `get_exchange_referral` leaves out the lines of a product it has no fees for (it could print `NaN%`); a 0% rate is still shown as 0%, and the command line prints "unavailable" for a single rate that is not a number. The CLI `cost` says when an exchange is listed as not available in the country, like `calculate_trading_cost`, instead of "no fee data"; its `--json` output gives a `reason` (`not_available_in_country` or `no_fee_data`), while the MCP tool still returns `{"result": null}`. The CLI `compare` names the exchanges it left out for that reason. When no country is given and the country of the connection is used instead, `compare_fees`, `compare` and a cost answer about availability say so; `compare --json` adds it as `country_from_request`. Dependencies updated to releases without known advisories on the release date (`@modelcontextprotocol/sdk` 1.32.3, `zod` 4.6.7); `@hono/node-server` is pinned to 2.1.13 only so that installs stay on a release that supports Node 20 — it belongs to the SDK's HTTP transport, which this package does not load. South Korea is not served: `list_tradfi_perps` no longer has the `kr_equity` category, `search_guides` no longer takes `kr` as a language, and the five tools that take a country refuse `KR`. The other nine tools list the same names, descriptions and parameters as in 2.5.3. When CoinRebate does not serve the country or region of the connection (HTTP 451), the tools and the command line say so instead of pointing at the network.
 
 **2.5.3** — `compare_fees` takes `current_exchange` and `query`: when the user already trades on Binance (any spelling, or a mention of it in the user's own words), only Binance is listed, at its standard fee, with no referral code or link and no other exchange. `calculate_trading_cost` and `compare_fees` say when an exchange is listed as not available in the user's country instead of "no fee data". A rate limit inside a tool call comes back as a proper error with a retry hint. `get_compliant_exchanges` no longer offers the `p2p` purpose (it always failed). Capped fee discounts (Hyperliquid) take their volume limit from CoinRebate's data instead of a number in the package. The CLI `compliant --purpose` filters by product like the MCP tool. The CLI `compare` takes `--current-exchange` and `--query` the same way. In `compare_fees`, an exchange the user already has (`current_exchange`) is quoted at its standard fee with no link or code; a product whose fee data is incomplete is left out of the ranking, and an exchange with no checked fee (Aster) is named as not compared. When the volume limit of a capped discount is missing from the data, the cost is shown at the standard fee and the limit is left to the exchange's official terms.
 
