@@ -2,7 +2,7 @@
 
 # @coinrebate/mcp-server
 
-> **Read-only MCP server and CLI for crypto exchange trading fees, referral discounts and country availability.**
+> **Read-only MCP tools to compare crypto exchange fees and referral terms by country, for AI agents and developers. Documentation: https://www.coinrebate.vip/en/developers**
 
 Give your AI agent the published trading fees of Binance, OKX, Bybit, Bitget, Gate.io, Hyperliquid, Aster and the other platforms CoinRebate covers, the fee after CoinRebate's referral discount (for new accounts only; the rate varies by platform and each platform's rules decide eligibility), and the country records CoinRebate keeps for each platform. No API key, no account.
 
